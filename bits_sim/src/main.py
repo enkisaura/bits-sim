@@ -2,13 +2,12 @@ import numpy as np
 import pandas as pd
 
 import bits
-import time
 
 
-def emulate_epoch(time: np.datetime64, pvt_pd: pd.DataFrame | None,
-                  ephemeris_pd: pd.DataFrame | None = None, ephemeris_filepath: str | None = None,
-                  constellation_list: list=["gal", "gps", "glo", "bei"], elevation_mask_deg:float=5.0,
-                  max_iter: int=10, threshold_m: float = 1e-3) -> pd.DataFrame:
+def signal_simulator(pvt_df: pd.DataFrame,
+                     ephemeris_df: pd.DataFrame | None = None, ephemeris_filepath: str | None = None,
+                     constellation_list: list=["gal", "gps", "glo", "bei"], elevation_mask_deg:float=7.0,
+                     max_iter: int=10, threshold_m: float = 1e-3) -> pd.DataFrame:
     """
 
     :param time: Time of simulated measurement (UTC)
@@ -17,70 +16,107 @@ def emulate_epoch(time: np.datetime64, pvt_pd: pd.DataFrame | None,
     :param ephemeris_filepath: Filepath to Rinex nav ephemeris
     :return:
     """
-    #TODO
-    time = time.astype("datetime64[ns]")
-
-    # Initialize raw dataframe
-    gnss_raw_init_dict = {
-        "time": [time]*len(constellation_list),
+    ## Get ephemeris
+    # Create an empty raw-like df with time and constellation informations
+    empty_raw_dict = {
+        "time": [pvt_df["time"].iloc[0]] * len(constellation_list),
         "gnss_id": constellation_list,
     }
-    gnss_raw_init_pd = pd.DataFrame(gnss_raw_init_dict)
+    empty_raw_dict = pd.DataFrame(empty_raw_dict)
 
-    # Get ephemeris
-    pd_ephemeris = bits.utils.get_ephemeris(gnss_raw_init_pd, ephemeris_pd, ephemeris_filepath, ignore_warnings=True)
-    pd_ephemeris = pd_ephemeris[pd_ephemeris["gnss_id"].isin(constellation_list)]
+    # Get ephemeris corresponding to time/constellation
+    ephemeris_df = bits.utils.get_ephemeris(empty_raw_dict, ephemeris_df, ephemeris_filepath, ignore_warnings=True)
 
-    # Get available SV
-    sv_list = pd_ephemeris["sv_id"].unique().tolist()
+    # Keep only the required constellations
+    ephemeris_df = ephemeris_df[ephemeris_df["gnss_id"].isin(constellation_list)]
 
-    # Initialize raw dataframe, again
-    gnss_raw_init_dict = {"time": [], "gnss_id": [], "sv_id": [], "prn_id": [],
-                          "pr_m": [], "corr_pr_m": [], "frequency_hz": [],
-                          "x_rx_m": [], "y_rx_m": [], "z_rx_m": []}
-    for sv in sv_list:
-        gnss_id = sv[0:3]
-        gnss_raw_init_dict["time"].append(time)
-        gnss_raw_init_dict["gnss_id"].append(gnss_id)
-        gnss_raw_init_dict["sv_id"].append(sv)
-        gnss_raw_init_dict["prn_id"].append(int(sv_list[0][3:]))
-        gnss_raw_init_dict["pr_m"].append(0.0)
-        gnss_raw_init_dict["corr_pr_m"].append(0.0)
-        gnss_raw_init_dict["x_rx_m"].append(pvt_pd.loc[pvt_pd["time"] == time, "x_rx_m"].iloc[0])
-        gnss_raw_init_dict["y_rx_m"].append(pvt_pd.loc[pvt_pd["time"] == time, "y_rx_m"].iloc[0])
-        gnss_raw_init_dict["z_rx_m"].append(pvt_pd.loc[pvt_pd["time"] == time, "z_rx_m"].iloc[0])
+
+    ## Initialize raw dataframe
+    raw_dict = {"time": [], "gnss_id": [], "sv_id": [], "prn_id": [],
+              "pr_m": [], "corr_pr_m": [], "frequency_hz": [],
+              "x_rx_m": [], "y_rx_m": [], "z_rx_m": []}
+
+    # Add every possible SV
+    raw_sv_dict = {"gnss_id": [], "sv_id": [], "prn_id": [],
+                 "pr_m": [], "corr_pr_m": [], "frequency_hz": []}
+    for sv_id in ephemeris_df["sv_id"].unique().tolist():
+        gnss_id = sv_id[0:3]
+        prn_id = int(sv_id[3:])
+
+        raw_sv_dict["gnss_id"].append(gnss_id)
+        raw_sv_dict["sv_id"].append(sv_id)
+        raw_sv_dict["prn_id"].append(prn_id)
+        raw_sv_dict["pr_m"].append(0.0)
+        raw_sv_dict["corr_pr_m"].append(0.0)
+        # Signal frequency
         if gnss_id == "gal":
             freq = bits.const.band_frequency["e1"]
         elif gnss_id == "gps":
             freq = bits.const.band_frequency["l1"]
         elif gnss_id == "glo":
-            freq = bits.const.get_glo_freq(band="g1", slot=pd_ephemeris.loc[pd_ephemeris["sv_id"] == sv, "FreqNum"].iloc[0])
+            freq = bits.const.get_glo_freq(band="g1",
+                                           slot=ephemeris_df.loc[ephemeris_df["sv_id"] == sv_id, "FreqNum"].iloc[0])
         elif gnss_id == "bei":
             freq = bits.const.band_frequency["b1c"]
         else:
             raise NameError(f"Unknown constellation {gnss_id}")
-        gnss_raw_init_dict["frequency_hz"].append(freq)
+        raw_sv_dict["frequency_hz"].append(freq)
 
-    gnss_raw_init_pd = pd.DataFrame(gnss_raw_init_dict)
+    # Add time/position from pvt dataframe
+    meas_count = len(raw_sv_dict["sv_id"])
+    for timestamp in pvt_df["time"].unique().tolist():
+        time_mask = pvt_df["time"] == timestamp
+        raw_dict["time"].extend([timestamp] * meas_count)
+        raw_dict["gnss_id"].extend(raw_sv_dict["gnss_id"])
+        raw_dict["sv_id"].extend(raw_sv_dict["sv_id"])
+        raw_dict["prn_id"].extend(raw_sv_dict["prn_id"])
+        raw_dict["pr_m"].extend(raw_sv_dict["pr_m"])
+        raw_dict["corr_pr_m"].extend(raw_sv_dict["corr_pr_m"])
+        raw_dict["frequency_hz"].extend(raw_sv_dict["frequency_hz"])
+        raw_dict["x_rx_m"].extend([pvt_df.loc[time_mask, "x_rx_m"].iloc[0]] * meas_count)
+        raw_dict["y_rx_m"].extend([pvt_df.loc[time_mask, "y_rx_m"].iloc[0]] * meas_count)
+        raw_dict["z_rx_m"].extend([pvt_df.loc[time_mask, "z_rx_m"].iloc[0]] * meas_count)
 
-    # Compute first sv state estimate
-    gnss_raw_init_pd = bits.sv_model.get_sv_states(gnss_raw_init_pd, pd_ephemeris=pd_ephemeris)
+    raw_df = pd.DataFrame(raw_dict)
 
-    # Compute pseudorange
+    # Clean up
+    raw_df = raw_df[raw_df["prn_id"] < 100] # Get rid of multiple observations of the same satellite
+    raw_df.sort_values("time", inplace=True)
+    raw_df.reset_index(drop=True, inplace=True)
+
+
+    ## Compute range
+    raw_df["old_corr_pr_m"] = 0.0
+    old_raw_df = None
     for i in range(max_iter):
-        new_gnss_raw_init_pd = compute_pseudorange(gnss_raw_init_pd.copy())
-        if (new_gnss_raw_init_pd["corr_pr_m"] - gnss_raw_init_pd["corr_pr_m"]).max() < threshold_m:
+        # Compute SV position
+        raw_df = bits.sv_model.get_sv_states(raw_df, pd_ephemeris=ephemeris_df)
+
+        # Compute Range
+        raw_df = compute_pseudorange(raw_df.copy())
+
+        # Check convergence
+        if (np.abs(raw_df["old_corr_pr_m"] - raw_df["corr_pr_m"])).max() < threshold_m:
             break
-        gnss_raw_init_pd = new_gnss_raw_init_pd
 
-        # Recompute SV position
-        gnss_raw_init_pd = bits.sv_model.get_sv_states(gnss_raw_init_pd, pd_ephemeris=pd_ephemeris)
-    gnss_raw_init_pd = new_gnss_raw_init_pd
+        raw_df["old_corr_pr_m"] = raw_df["corr_pr_m"]
 
-    # Add errors
-    gnss_raw_init_pd = add_errors(raw_df=gnss_raw_init_pd, ephemeris_df=pd_ephemeris, pvt_df=pvt_pd)
+    raw_df.drop(columns=["old_corr_pr_m"], inplace=True)
 
-    return gnss_raw_init_pd
+
+    ## Compute pseudorange
+    raw_df = add_errors(raw_df=raw_df, ephemeris_df=ephemeris_df, pvt_df=pvt_df)
+
+
+    ## Get rid of SV under elevation_mask_deg
+    elevation_mask_rad = np.deg2rad(elevation_mask_deg)
+    raw_df = raw_df[raw_df["elevation_rad"]>elevation_mask_rad]
+
+    # Clean up
+    raw_df.sort_values(by=["time", "gnss_id", "prn_id"], inplace=True)
+    raw_df.reset_index(drop=True, inplace=True)
+
+    return raw_df
 
 
 def compute_pseudorange(raw_df: pd.DataFrame) -> pd.DataFrame:
@@ -118,24 +154,3 @@ def add_errors(raw_df: pd.DataFrame, ephemeris_df: pd.DataFrame, pvt_df: pd.Data
     raw_df.drop(columns=["*range", "*pr_m"], inplace=True)
 
     return raw_df
-
-if __name__ == '__main__':
-    time = np.datetime64("2022-01-10T00:00:00")
-    time = time.astype("datetime64[ns]")
-
-    pvt_dict = {
-        "time": [time],
-        "lat": [50.62654],
-        "lon": [3.06824],
-        "alt": [0.0]
-    }
-
-    x, y, z = bits.convert.space.wgs_to_ecef(pvt_dict["lat"], pvt_dict["lon"], pvt_dict["alt"])
-
-    pvt_dict["x_rx_m"] = x
-    pvt_dict["y_rx_m"] = y
-    pvt_dict["z_rx_m"] = z
-
-    pvt_df = pd.DataFrame(pvt_dict)
-
-    emulate_epoch(time, pvt_df)
