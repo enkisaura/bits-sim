@@ -1,2 +1,2 @@
-# bits_sim
+# BITS simulator
 A simple python library for GNSS signals simulation
