@@ -7,13 +7,12 @@ The module depends on [Baguette in the sky](https://github.com/enkisaura/Baguett
 ---
 ## Usage
 ```python
-from bits import parse
-from bits.src.utils import get_example_data_filepath, fast_parse
-from bits_sim.src.main import signal_simulator
+import bits
+import bits_sim
 
 # 1 Get pvt data
-pvt_df = fast_parse(get_example_data_filepath("pvt", rover_type="fixed")[0], parse.pvt.rmc)
+pvt_df = bits.utils.fast_parse(bits.utils.get_example_data_filepath("pvt", rover_type="fixed")[0], bits.parse.pvt.rmc)
 
 # 2 Signal simulation
-raw_df = signal_simulator(pvt_df)
+raw_df = bits_sim.signal_simulator(pvt_df)
 ```
